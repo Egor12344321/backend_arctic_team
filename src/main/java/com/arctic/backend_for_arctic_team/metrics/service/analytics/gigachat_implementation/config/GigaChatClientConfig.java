@@ -6,7 +6,6 @@ import chat.giga.client.GigaChatClientImpl;
 import chat.giga.client.auth.AuthClient;
 import chat.giga.client.auth.AuthClientBuilder;
 import chat.giga.model.Scope;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -24,10 +23,14 @@ public class GigaChatClientConfig {
     @Bean
     public GigaChatClient gigaChatClient(){
         return GigaChatClientImpl.builder()
+                .connectTimeout(3)
+                .readTimeout(6)
                 .verifySslCerts(false)
                 .authClient(AuthClient.builder()
                         .withOAuth(
                                 AuthClientBuilder.OAuthBuilder.builder()
+                                        .connectTimeout(3)
+                                        .readTimeout(6)
                                         .verifySslCerts(false) //изменить на true в проде
                                         .scope(Scope.GIGACHAT_API_PERS)
                                         .authKey(gigaChatKey)

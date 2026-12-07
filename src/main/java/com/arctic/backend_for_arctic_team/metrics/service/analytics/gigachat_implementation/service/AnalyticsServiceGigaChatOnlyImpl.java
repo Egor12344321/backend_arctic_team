@@ -11,15 +11,14 @@ import chat.giga.model.completion.CompletionResponse;
 import com.arctic.backend_for_arctic_team.expedition.model.dto.response.AnalyticsAdviceResponse;
 import com.arctic.backend_for_arctic_team.metrics.service.analytics.AnalyticsService;
 import com.arctic.backend_for_arctic_team.metrics.service.analytics.gigachat_implementation.exceptions.GigaChatClientException;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import javax.net.ssl.SSLException;
+import java.io.IOException;
 import java.util.Optional;
 
 
@@ -29,12 +28,10 @@ import java.util.Optional;
 @ConditionalOnProperty(name = "analytics.provider", havingValue = "gigachat", matchIfMissing = true)
 public class AnalyticsServiceGigaChatOnlyImpl implements AnalyticsService {
 
-    @Value("${gigachat_key}")
-    private String gigaChatKey;
-
     private final Prompt prompt;
     private final GigaChatClient gigaChatClient;
     private final AnalyticsCache analyticsCache;
+    private final GigaChatResilience resilience = new GigaChatResilience(AnalyticsServiceGigaChatOnlyImpl::isTransient);
 
     @Override
     public AnalyticsAdviceResponse getAnalyticsAdvice(String indNum, Long expeditionId) {
@@ -51,18 +48,10 @@ public class AnalyticsServiceGigaChatOnlyImpl implements AnalyticsService {
 
         if (textForPrompt == null) return new AnalyticsAdviceResponse("Недостаточно данных для анализа.");
 
-        try {
-            log.debug("Начало запроса аналитики");
-            String advice = getAdvice(textForPrompt);
-            String formatAdvice = processAdviceFromGigaChat(advice);
-            log.info("Получен совет от нейросети для участника: {}, экспедиции: {}", indNum, expeditionId);
-
-            analyticsCache.put(indNum, expeditionId, formatAdvice);
-            return new AnalyticsAdviceResponse(formatAdvice);
-        } catch (HttpClientException ex) {
-            log.error("GIGACHAT выбросил исключение, status: {}, message: {} for indNum: {}", ex.statusCode(), ex.getMessage(), indNum);
-            throw new GigaChatClientException(ex.getMessage(), HttpStatus.resolve(ex.statusCode()));
-        }
+        String advice = getAdvice(textForPrompt);
+        String formatAdvice = processAdviceFromGigaChat(advice);
+        analyticsCache.put(indNum, expeditionId, formatAdvice);
+        return new AnalyticsAdviceResponse(formatAdvice);
     }
 
     private String processAdviceFromGigaChat(String advice){
@@ -79,14 +68,48 @@ public class AnalyticsServiceGigaChatOnlyImpl implements AnalyticsService {
     }
 
     private String getAdvice(String textForPrompt){
-        CompletionResponse response = gigaChatClient.completions(CompletionRequest.builder()
+        CompletionRequest request = CompletionRequest.builder()
                 .model(ModelName.GIGA_CHAT)
                 .message(ChatMessage.builder()
                         .content(textForPrompt)
                         .role(ChatMessageRole.USER)
                         .build())
-                .build());
-        log.debug("Получен ответ от Гигачата");
+                .build();
+        CompletionResponse response;
+        try {
+            response = resilience.execute(() -> gigaChatClient.completions(request));
+        } catch (HttpClientException failure) {
+            log.warn("Запрос к GigaChat завершился с HTTP {}", failure.statusCode());
+            if (isTransient(failure)) {
+                throw analyticsUnavailable();
+            }
+            HttpStatus status = failure.statusCode() == 429 ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_GATEWAY;
+            throw new GigaChatClientException("GigaChat отклонил запрос на анализ.", status);
+        } catch (GigaChatResilience.CircuitOpenException | GigaChatResilience.RetryInterruptedException failure) {
+            throw analyticsUnavailable();
+        } catch (RuntimeException failure) {
+            if (isTransient(failure) || failure.getCause() instanceof InterruptedException) {
+                throw analyticsUnavailable();
+            }
+            throw failure;
+        }
         return response.choices().getFirst().message().content();
+    }
+
+    private static boolean isTransient(RuntimeException failure) {
+        if (failure instanceof HttpClientException response) {
+            return switch (response.statusCode()) {
+                case 408, 500, 502, 503, 504 -> true;
+                default -> false;
+            };
+        }
+        // The SDK wraps transport I/O in RuntimeException and decoding I/O in UncheckedIOException.
+        return failure.getClass() == RuntimeException.class
+                && failure.getCause() instanceof IOException
+                && !(failure.getCause() instanceof SSLException);
+    }
+
+    private static GigaChatClientException analyticsUnavailable() {
+        return new GigaChatClientException("Текстовая аналитика временно недоступна", HttpStatus.SERVICE_UNAVAILABLE);
     }
 }

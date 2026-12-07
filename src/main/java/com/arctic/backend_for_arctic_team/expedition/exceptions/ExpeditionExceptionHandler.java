@@ -4,10 +4,13 @@ import com.arctic.backend_for_arctic_team.metrics.service.analytics.gigachat_imp
 import com.arctic.backend_for_arctic_team.metrics.service.analytics.gigachat_implementation.exceptions.MetricsForAnalyticsNotFountException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.nio.charset.StandardCharsets;
 
 @RestControllerAdvice
 @Slf4j
@@ -39,8 +42,10 @@ public class ExpeditionExceptionHandler {
     }
     
     @ExceptionHandler({PythonClientException.class, GigaChatClientException.class, MetricsForAnalyticsNotFountException.class})
-    public ResponseEntity<?> handlePythonClientException(PythonClientException e){
-        return ResponseEntity.status(e.getErrorCode().value()).body(e.getMessage());
+    public ResponseEntity<?> handleAnalyticsException(ApiException e) {
+        return ResponseEntity.status(e.getErrorCode().value())
+                .contentType(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8))
+                .body(e.getMessage());
     }
 
 }
